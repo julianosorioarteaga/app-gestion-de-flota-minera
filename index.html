@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Gestión Minera Móvil</title>
+    
+    <!-- PWA Meta Tags -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#003366">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/2592/2592176.png">
+    
+    <!-- LIBRERÍAS EXTERNAS -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        body { background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+        .safe-area-bottom { padding-bottom: env(safe-area-inset-bottom); }
+        .input-mobile { font-size: 16px; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; width: 100%; background: white; }
+        .btn-mobile { touch-action: manipulation; transition: transform 0.1s; }
+        .btn-mobile:active { transform: scale(0.96); }
+        
+        /* Animación Micrófono */
+        .mic-listening { animation: pulse-red 1.5s infinite; background-color: #fee2e2; border-color: #ef4444; color: #dc2626; }
+        @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); } 70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); } 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); } }
+        
+        .slide-enter { animation: slideIn 0.3s ease-out; }
+        @keyframes slideIn { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        // --- ICONOS SVG ---
+        const IconBase = ({ children, size = 24, className = "" }) => (
+            <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>{children}</svg>
+        );
+        const Icons = {
+            FileText: (p) => <IconBase {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></IconBase>,
+            Clock: (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></IconBase>,
+            AlertTriangle: (p) => <IconBase {...p}><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></IconBase>,
+            Truck: (p) => <IconBase {...p}><rect x="1" y="3" width="15" height="13" rx="2" ry="2"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></IconBase>,
+            Mic: (p) => <IconBase {...p}><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></IconBase>,
+            Plus: (p) => <IconBase {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></IconBase>,
+            Download: (p) => <IconBase {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></IconBase>,
+        };
+
+        const EQUIPOS = [
+            { id: "EX1", label: "Excavadora 1", type: "MAQ" }, { id: "EX2", label: "Excavadora 2", type: "MAQ" },
+            { id: "EX3", label: "Excavadora 3", type: "MAQ" }, { id: "EX4", label: "Excavadora 4", type: "MAQ" },
+            { id: "BULL", label: "Bulldozer", type: "MAQ" }, { id: "PLANTA", label: "Planta Lavado", type: "PLANTA" },
+            { id: "VOL1", label: "Volqueta 1", type: "VOL" }, { id: "VOL2", label: "Volqueta 2", type: "VOL" },
+        ];
+        const CAUSAS_PARO = ["Falla Mecánica", "Falta Energía", "Clima", "Atasco", "Almuerzo", "Otros"];
+
+        // --- COMPONENTE DE RECONOCIMIENTO DE VOZ ---
+        const VoiceInput = ({ value, onChange, placeholder, className }) => {
+            const [listening, setListening] = useState(false);
+            
+            const startListening = () => {
+                if (!('webkitSpeechRecognition' in window)) {
+                    alert("Tu navegador no soporta reconocimiento de voz. Usa Chrome en Android.");
+                    return;
+                }
+                const recognition = new webkitSpeechRecognition();
+                recognition.lang = 'es-ES';
+                recognition.interimResults = false;
+                recognition.maxAlternatives = 1;
+
+                recognition.onstart = () => setListening(true);
+                recognition.onend = () => setListening(false);
+                recognition.onresult = (event) => {
+                    const transcript = event.results[0][0].transcript;
+                    onChange({ target: { value: transcript } });
+                };
+                recognition.start();
+            };
+
+            return (
+                <div className="relative">
+                    <input type="text" value={value} onChange={onChange} placeholder={placeholder} className={`${className} pr-12`} />
+                    <button type="button" onClick={startListening} className={`absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full transition-all ${listening ? 'mic-listening' : 'text-slate-400 bg-slate-100'}`}><Icons.Mic size={18} /></button>
+                </div>
+            );
+        };
+
+        const Card = ({ children, className = "" }) => (
+            <div className={`bg-white rounded-xl shadow-sm border border-slate-200 p-4 ${className}`}>{children}</div>
+        );
+        const SectionTitle = ({ icon: Icon, title }) => (
+            <div className="flex items-center gap-2 text-slate-800 font-bold mb-3 mt-2">
+                <div className="bg-blue-100 p-1.5 rounded-lg text-blue-800"><Icon size={18} /></div>
+                <h3 className="uppercase text-sm tracking-wide">{title}</h3>
+            </div>
+        );
+
+        // --- PANTALLAS ---
+        const HomeScreen = ({ onNewReport, onExport }) => {
+            const [reports, setReports] = useState([]);
+            useEffect(() => { setReports(JSON.parse(localStorage.getItem('reports') || '[]').reverse()); }, []);
+
+            return (
+                <div className="min-h-screen flex flex-col pb-24">
+                    <header className="bg-slate-900 text-white p-5 pt-8 sticky top-0 z-10 shadow-lg flex justify-between items-center">
+                        <div><h1 className="text-xl font-bold">Gestión de Campo</h1><p className="text-slate-400 text-xs">Voz Activa 🎙️</p></div>
+                        <button onClick={onExport} className="bg-slate-800 p-2 rounded-lg border border-slate-700 text-slate-300"><Icons.Download size={20}/></button>
+                    </header>
+                    <div className="p-4 space-y-4 flex-1">
+                        {reports.length === 0 ? (
+                            <div className="text-center py-20 text-slate-400"><div className="mx-auto mb-4 opacity-20 flex justify-center"><Icons.FileText size={48} /></div><p>Sin reportes hoy.</p></div>
+                        ) : (
+                            reports.map((r, idx) => (
+                                <Card key={idx} className="border-l-4 border-l-blue-600 active:bg-slate-50">
+                                    <div className="flex justify-between items-start">
+                                        <div><h3 className="font-bold text-slate-800">{r.equipo}</h3><p className="text-xs text-slate-500">{r.fecha} • {r.turno}</p></div>
+                                        <div className="text-right"><span className="block font-mono text-lg font-bold text-blue-700">{r.totalHoras}h</span></div>
+                                    </div>
+                                </Card>
+                            ))
+                        )}
+                    </div>
+                    <div className="fixed bottom-6 right-6 safe-area-bottom">
+                        <button onClick={onNewReport} className="btn-mobile bg-blue-600 text-white w-14 h-14 rounded-full shadow-xl flex items-center justify-center font-bold text-3xl hover:bg-blue-700"><Icons.Plus /></button>
+                    </div>
+                </div>
+            );
+        };
+
+        const NewReportWizard = ({ onCancel, onSave }) => {
+            const [step, setStep] = useState(1);
+            const [data, setData] = useState({
+                id: Date.now(), fecha: new Date().toISOString().split('T')[0], operador: '', turno: 'Día', equipo: '',
+                horometroIni: '', horometroFin: '', actividades: [], paros: [], produccion: { viajes: 0, oro: '', tenor: '' }
+            });
+
+            const getEquipoType = () => { const eq = EQUIPOS.find(e => e.label === data.equipo); return eq ? eq.type : ''; };
+            const totalHoras = useMemo(() => ((parseFloat(data.horometroFin)||0) - (parseFloat(data.horometroIni)||0)).toFixed(1), [data.horometroIni, data.horometroFin]);
+            const updateData = (field, value) => setData(prev => ({ ...prev, [field]: value }));
+
+            const Step1 = () => (
+                <div className="slide-enter space-y-4">
+                    <SectionTitle icon={Icons.FileText} title="Datos Generales" />
+                    <div className="grid grid-cols-2 gap-3">
+                        <div><label className="text-xs font-bold text-slate-500">Fecha</label><input type="date" value={data.fecha} onChange={e => updateData('fecha', e.target.value)} className="input-mobile" /></div>
+                        <div><label className="text-xs font-bold text-slate-500">Turno</label><select value={data.turno} onChange={e => updateData('turno', e.target.value)} className="input-mobile"><option>Día</option><option>Noche</option></select></div>
+                    </div>
+                    <div><label className="text-xs font-bold text-slate-500">Operador (Dictar Nombre)</label><VoiceInput value={data.operador} onChange={e => updateData('operador', e.target.value)} className="input-mobile" placeholder="Ej: Juan Pérez" /></div>
+                    <SectionTitle icon={Icons.Truck} title="Equipo" />
+                    <div className="grid grid-cols-2 gap-2">
+                        {EQUIPOS.map(eq => (
+                            <button key={eq.id} onClick={() => updateData('equipo', eq.label)} className={`p-3 rounded-lg border text-sm font-bold transition-all ${data.equipo === eq.label ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-600 border-slate-200'}`}>{eq.label}</button>
+                        ))}
+                    </div>
+                </div>
+            );
+
+            const Step2 = () => (
+                <div className="slide-enter space-y-6">
+                    <SectionTitle icon={Icons.Clock} title="Horómetros" />
+                    <Card className="bg-slate-50">
+                        <div className="space-y-4">
+                            <div><label className="text-xs font-bold text-slate-500">INICIAL</label><input type="number" value={data.horometroIni} onChange={e => updateData('horometroIni', e.target.value)} className="input-mobile text-2xl font-mono text-center" placeholder="0000.0" /></div>
+                            <div><label className="text-xs font-bold text-slate-500">FINAL</label><input type="number" value={data.horometroFin} onChange={e => updateData('horometroFin', e.target.value)} className="input-mobile text-2xl font-mono text-center" placeholder="0000.0" /></div>
+                            <div className="border-t pt-4 text-center"><span className="text-xs font-bold text-slate-400">TOTAL</span><div className="text-3xl font-black text-blue-600">{totalHoras} h</div></div>
+                        </div>
+                    </Card>
+                </div>
+            );
+
+            const Step3 = () => {
+                const addActivity = () => updateData('actividades', [...data.actividades, { act: "", ini: "", fin: "" }]);
+                const updateAct = (idx, f, v) => { const n = [...data.actividades]; n[idx][f] = v; updateData('actividades', n); };
+                const addParo = () => updateData('paros', [...data.paros, { causa: "", ini: "", fin: "", obs: "" }]);
+                const updateParo = (idx, f, v) => { const n = [...data.paros]; n[idx][f] = v; updateData('paros', n); };
+
+                return (
+                    <div className="slide-enter space-y-8 pb-20">
+                        <div>
+                            <div className="flex justify-between items-center mb-2"><SectionTitle icon={Icons.FileText} title="Actividades" /><button onClick={addActivity} className="text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded font-bold">+ Agregar</button></div>
+                            {data.actividades.map((act, i) => (
+                                <div key={i} className="bg-white p-3 rounded-lg border border-slate-200 mb-2 shadow-sm">
+                                    <VoiceInput value={act.act} onChange={e => updateAct(i, 'act', e.target.value)} className="w-full font-bold border-b border-slate-100 mb-2 pb-1 outline-none text-slate-700" placeholder="¿Qué hizo? (Dictar)" />
+                                    <div className="flex gap-2"><input type="time" className="bg-slate-50 rounded p-1 text-sm flex-1 border border-slate-200" value={act.ini} onChange={e => updateAct(i, 'ini', e.target.value)} /><span className="self-center text-slate-400">➜</span><input type="time" className="bg-slate-50 rounded p-1 text-sm flex-1 border border-slate-200" value={act.fin} onChange={e => updateAct(i, 'fin', e.target.value)} /></div>
+                                </div>
+                            ))}
+                        </div>
+                        <div>
+                            <div className="flex justify-between items-center mb-2"><SectionTitle icon={Icons.AlertTriangle} title="Paros / Fallas" /><button onClick={addParo} className="text-xs bg-red-100 text-red-700 px-2 py-1 rounded font-bold">+ Agregar</button></div>
+                            {data.paros.map((paro, i) => (
+                                <div key={i} className="bg-red-50 p-3 rounded-lg border border-red-100 mb-2 shadow-sm">
+                                    <select className="w-full bg-transparent font-bold border-b border-red-200 mb-2 pb-1 outline-none text-red-800" value={paro.causa} onChange={e => updateParo(i, 'causa', e.target.value)}><option value="">Causa...</option>{CAUSAS_PARO.map(c => <option key={c}>{c}</option>)}</select>
+                                    <div className="flex gap-2 mb-2"><input type="time" className="bg-white rounded p-1 text-sm flex-1 border border-red-100" value={paro.ini} onChange={e => updateParo(i, 'ini', e.target.value)} /><span className="self-center text-red-300">➜</span><input type="time" className="bg-white rounded p-1 text-sm flex-1 border border-red-100" value={paro.fin} onChange={e => updateParo(i, 'fin', e.target.value)} /></div>
+                                    <VoiceInput value={paro.obs} onChange={e => updateParo(i, 'obs', e.target.value)} className="w-full text-xs bg-transparent border-none outline-none text-red-600" placeholder="Detalle del daño (Dictar)" />
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
+
+            const Step4 = () => {
+                const type = getEquipoType();
+                const updateProd = (f, v) => setData(prev => ({ ...prev, produccion: { ...prev.produccion, [f]: v } }));
+                const adjustTrips = (d) => updateProd('viajes', Math.max(0, (parseInt(data.produccion.viajes)||0) + d));
+
+                return (
+                    <div className="slide-enter">
+                        <SectionTitle icon={Icons.Truck} title="Producción" />
+                        {type === 'VOL' ? (
+                            <Card className="bg-blue-50 border-blue-100 text-center py-8">
+                                <h4 className="font-bold text-blue-900 mb-4">CONTEO DE VIAJES</h4>
+                                <div className="flex items-center justify-center gap-6"><button onClick={() => adjustTrips(-1)} className="w-14 h-14 rounded-full bg-white shadow text-red-500 text-2xl font-bold">-</button><span className="text-6xl font-black text-slate-800">{data.produccion.viajes}</span><button onClick={() => adjustTrips(1)} className="w-14 h-14 rounded-full bg-blue-600 shadow text-white text-2xl font-bold">+</button></div>
+                            </Card>
+                        ) : type === 'PLANTA' ? (
+                            <Card className="bg-yellow-50 border-yellow-200 space-y-4">
+                                <div><label className="text-xs font-bold text-yellow-800 uppercase">Oro (Oz)</label><input type="number" value={data.produccion.oro} onChange={e => updateProd('oro', e.target.value)} className="input-mobile text-center font-bold text-xl text-yellow-900 border-yellow-300" placeholder="0.00" /></div>
+                                <div><label className="text-xs font-bold text-yellow-800 uppercase">Tenor (g/m³)</label><input type="number" value={data.produccion.tenor} onChange={e => updateProd('tenor', e.target.value)} className="input-mobile text-center" placeholder="0.00" /></div>
+                            </Card>
+                        ) : <div className="text-center py-10 bg-slate-50 rounded-xl border border-dashed border-slate-300"><p className="text-slate-400 text-sm">Este equipo no registra producción directa.</p></div>}
+                    </div>
+                );
+            };
+
+            const goNext = () => { if (step === 1 && !data.equipo) return alert("Seleccione un equipo"); if (step < 4) setStep(step + 1); else onSave({ ...data, totalHoras }); };
+            const goBack = () => step > 1 ? setStep(step - 1) : onCancel();
+
+            return (
+                <div className="min-h-screen bg-white flex flex-col">
+                    <div className="p-4 border-b flex justify-between items-center"><button onClick={onCancel} className="text-slate-400 font-bold">Cancelar</button><div className="flex gap-1">{[1,2,3,4].map(s => <div key={s} className={`h-2 w-2 rounded-full ${s === step ? 'bg-blue-600' : 'bg-slate-200'}`}></div>)}</div><div className="w-16"></div></div>
+                    <div className="flex-1 p-5 overflow-y-auto">{step === 1 && <Step1 />}{step === 2 && <Step2 />}{step === 3 && <Step3 />}{step === 4 && <Step4 />}</div>
+                    <div className="p-4 border-t bg-slate-50 flex justify-between items-center safe-area-bottom"><button onClick={goBack} className="px-6 py-3 rounded-lg font-bold text-slate-600 bg-white border border-slate-200">{step === 1 ? 'Salir' : 'Atrás'}</button><button onClick={goNext} className="px-8 py-3 rounded-lg font-bold text-white bg-blue-600 shadow-lg flex items-center gap-2">{step === 4 ? 'Guardar' : 'Siguiente'}</button></div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [view, setView] = useState('HOME');
+            const handleSave = (r) => { const c = JSON.parse(localStorage.getItem('reports') || '[]'); localStorage.setItem('reports', JSON.stringify([...c, r])); setView('HOME'); };
+            const handleExport = () => {
+                const r = JSON.parse(localStorage.getItem('reports') || '[]'); if (!r.length) return alert("Sin datos");
+                let csv = "data:text/csv;charset=utf-8,Fecha,Turno,Operador,Equipo,Horas,Actividades,Paros\n" + r.map(x => `${x.fecha},${x.turno},${x.operador},${x.equipo},${x.totalHoras},"${x.actividades.map(a=>a.act).join('|')}","${x.paros.map(p=>p.causa).join('|')}"`).join("\n");
+                const link = document.createElement("a"); link.href = encodeURI(csv); link.download = "reporte.csv"; document.body.appendChild(link); link.click();
+            };
+            return <div className="bg-slate-100 min-h-screen max-w-md mx-auto shadow-2xl overflow-hidden relative">{view === 'HOME' && <HomeScreen onNewReport={() => setView('NEW')} onExport={handleExport} />}{view === 'NEW' && <NewReportWizard onCancel={() => setView('HOME')} onSave={handleSave} />}</div>;
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+
+        // REGISTER SERVICE WORKER FOR PWA
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('service-worker.js')
+                    .then(reg => console.log('SW registrado', reg))
+                    .catch(err => console.log('SW fallo', err));
+            });
+        }
+    </script>
+</body>
+</html>
